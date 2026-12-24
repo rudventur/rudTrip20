@@ -28,7 +28,9 @@
         return data;
       }
     } catch {}
-    return blank();
+    const fresh = blank();
+    save(fresh); // first visit: keep the same bag ids, so "Add item" finds its bag
+    return fresh;
   }
   function save(data) {
     try { localStorage.setItem(KEY, JSON.stringify(data)); } catch {}
@@ -80,6 +82,154 @@
       grid.appendChild(box);
     });
     wrap.appendChild(grid);
+    return wrap;
+  }
+
+  // ── Product pictures for items that are links (added) ──
+  // Order: a picture link the user pasted by hand → the link itself if it is a
+  // picture → Amazon product picture from the product code → the page's own
+  // preview picture (og:image) through microlink.io (free, works from the
+  // browser) → the shop's small icon → the emoji. Answers are kept in
+  // localStorage so each link is looked up only once.
+  const PIC_KEY = "rudTrip20.inventory.pictures.v1";
+  const PIC_RETRY_MS = 24 * 3600 * 1000;
+  const picPending = {};
+  function picCache() { try { return JSON.parse(localStorage.getItem(PIC_KEY) || "{}") || {}; } catch { return {}; } }
+  function picCacheSet(url, entry) {
+    try { const c = picCache(); c[url] = entry; localStorage.setItem(PIC_KEY, JSON.stringify(c)); } catch {}
+  }
+  function linkIn(text) {
+    const m = String(text || "").match(/https?:\/\/[^\s<>"']+/i);
+    if (m) return m[0].replace(/[),.]+$/, "");
+    const bare = String(text || "").trim().match(/^((?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|co\.uk|de|fr|pl|net|org|it|es|nl|eu|ca|com\.au)(?:\/[^\s]*)?)$/i);
+    return bare ? "https://" + bare[1] : null;
+  }
+  function isPictureLink(url) {
+    try { return /\.(png|jpe?g|gif|webp|avif|bmp|svg)$/i.test(new URL(url).pathname); } catch { return false; }
+  }
+  function amazonPicture(url) {
+    try {
+      const u = new URL(url);
+      if (!/(^|\.)(amazon\.[a-z.]+|amzn\.[a-z]+|a\.co)$/i.test(u.hostname)) return null;
+      const m = u.pathname.match(/\/(?:dp|gp\/product|gp\/aw\/d|product|ASIN)\/([A-Z0-9]{10})(?:[\/?]|$)/i) || u.pathname.match(/\/([A-Z0-9]{10})(?:[\/?]|$)/);
+      return m ? "https://images-na.ssl-images-amazon.com/images/P/" + m[1].toUpperCase() + ".jpg" : null;
+    } catch { return null; }
+  }
+  function shopIcon(url) {
+    try { return "https://www.google.com/s2/favicons?domain=" + encodeURIComponent(new URL(url).hostname) + "&sz=64"; } catch { return null; }
+  }
+  // Resolves true when the address really loads as a picture (and is not a 1x1 blank).
+  function loadsAsPicture(src) {
+    return new Promise((done) => {
+      if (!src) return done(false);
+      const im = new Image();
+      const t = setTimeout(() => done(false), 15000);
+      im.onload = () => { clearTimeout(t); done(im.naturalWidth > 2 && im.naturalHeight > 2); };
+      im.onerror = () => { clearTimeout(t); done(false); };
+      im.src = src;
+    });
+  }
+  async function previewPicture(url) {
+    try {
+      const ctl = new AbortController();
+      const t = setTimeout(() => ctl.abort(), 20000);
+      const res = await fetch("https://api.microlink.io/?url=" + encodeURIComponent(url), { signal: ctl.signal });
+      clearTimeout(t);
+      const j = await res.json().catch(() => null);
+      if (!j || j.status !== "success" || !j.data) return null;
+      const title = String(j.data.title || "");
+      // Bot-check pages are not the product.
+      if (/challenge|captcha|access denied|robot|error page|pardon our interruption/i.test(title + " " + (j.data.url || ""))) return null;
+      const img = j.data.image && j.data.image.url;
+      return img && /^https?:\/\//i.test(img) ? img : null;
+    } catch { return null; }
+  }
+  async function findPicture(item, url) {
+    if (item.picture) return { src: item.picture, kind: "hand" };
+    if (isPictureLink(url)) return { src: url, kind: "direct" };
+    const cached = picCache()[url];
+    if (cached && (cached.src || Date.now() - (cached.at || 0) < PIC_RETRY_MS)) return cached;
+    if (picPending[url]) return picPending[url];
+    picPending[url] = lookupPicture(url).finally(() => { delete picPending[url]; });
+    return picPending[url];
+  }
+  async function lookupPicture(url) {
+    let found = null;
+    const amz = amazonPicture(url);
+    if (amz && await loadsAsPicture(amz)) found = { src: amz, kind: "amazon" };
+    if (!found) {
+      const og = await previewPicture(url);
+      if (og && await loadsAsPicture(og)) found = { src: og, kind: "preview" };
+    }
+    const entry = found ? { src: found.src, kind: found.kind, at: Date.now() } : { src: null, kind: "none", at: Date.now() };
+    picCacheSet(url, entry);
+    return entry;
+  }
+  function setThumb(thumb, src, kind, url) {
+    thumb.innerHTML = "";
+    thumb.dataset.kind = kind;
+    if (src) {
+      const a = document.createElement("a");
+      a.href = url; a.target = "_blank"; a.rel = "noopener";
+      a.title = "Open the product link";
+      const img = document.createElement("img");
+      img.src = src; img.alt = "product picture"; img.loading = "lazy"; img.referrerPolicy = "no-referrer";
+      img.className = "inv-pic" + (kind === "icon" ? " inv-pic-icon" : "");
+      img.addEventListener("error", () => { if (kind !== "icon") setThumb(thumb, shopIcon(url), "icon", url); else { thumb.textContent = "📦"; thumb.dataset.kind = "emoji"; } });
+      a.appendChild(img);
+      thumb.appendChild(a);
+    } else {
+      thumb.textContent = "📦";
+    }
+  }
+  function pictureBox(bag, item) {
+    const url = linkIn(item.name);
+    if (!url && !item.picture) return null;
+    const wrap = document.createElement("div");
+    wrap.className = "inv-picbox";
+    const thumb = document.createElement("div");
+    thumb.className = "inv-thumb";
+    thumb.textContent = "⏳";
+    thumb.dataset.kind = "loading";
+    const hand = document.createElement("button");
+    hand.type = "button";
+    hand.className = "inv-picbtn";
+    hand.textContent = item.picture ? "🖼️ change picture" : "🖼️ picture link";
+    hand.title = "Paste a link to the picture, if the shop does not give one";
+    hand.addEventListener("click", () => {
+      const pick = prompt("Paste a link to the picture of this product.\nLeave blank to go back to the automatic picture.", item.picture || "");
+      if (pick == null) return;
+      const next = load();
+      const fb = next.bags.find((b) => b.id === bag.id);
+      const fi = fb && fb.items.find((it) => it.id === item.id);
+      if (!fi) return;
+      const v = pick.trim();
+      if (v && /^https?:\/\//i.test(v)) fi.picture = v; else delete fi.picture;
+      save(next);
+      paint();
+    });
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "inv-picbtn";
+    retry.textContent = "↻";
+    retry.title = "Look for the picture again";
+    retry.addEventListener("click", () => {
+      try { const c = picCache(); if (url) delete c[url]; localStorage.setItem(PIC_KEY, JSON.stringify(c)); } catch {}
+      paint();
+    });
+    wrap.append(thumb, hand, retry);
+    (async () => {
+      let res;
+      if (!url) res = { src: item.picture, kind: "hand" };
+      else res = await findPicture(item, url);
+      if (!thumb.isConnected) return;
+      if (res.src) setThumb(thumb, res.src, res.kind, url || res.src);
+      else {
+        const icon = url && shopIcon(url);
+        if (icon && await loadsAsPicture(icon)) setThumb(thumb, icon, "icon", url);
+        else { thumb.textContent = "📦"; thumb.dataset.kind = "emoji"; }
+      }
+    })();
     return wrap;
   }
 
@@ -196,6 +346,7 @@
           if (!found) return;
           found.name = input.value.trim() || found.name;
           save(next);
+          paint();
         });
         const bin = document.createElement("button");
         bin.type = "button";
@@ -208,6 +359,8 @@
           paint();
         });
         row.append(input, bin);
+        const picBox = pictureBox(bag, item);
+        if (picBox) row.appendChild(picBox);
         details.appendChild(row);
       });
 
