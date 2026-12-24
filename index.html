@@ -39,6 +39,17 @@
     #inventory input, #dashPanel input { width: 100%; margin: 4px 0; background: #120e09; color: #e6d3a3; border: 1px solid #5c4a28; padding: 4px; }
     #inventory details { margin-bottom: 8px; }
 
+    /* product pictures in the inventory (added) */
+    #inventory .inv-item { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+    #inventory .inv-item > input { flex: 1 1 60%; width: auto; }
+    #inventory .inv-item > button { width: auto; margin-top: 0; }
+    #inventory .inv-picbox { flex: 1 1 100%; display: flex; align-items: center; gap: 4px; }
+    #inventory .inv-thumb { width: 96px; height: 96px; flex: 0 0 96px; display: flex; align-items: center; justify-content: center; border: 1px solid #5c4a28; background: #120e09; font-size: 1.6rem; overflow: hidden; }
+    #inventory .inv-thumb a { display: flex; width: 100%; height: 100%; align-items: center; justify-content: center; }
+    #inventory .inv-pic { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
+    #inventory .inv-pic-icon { width: 40px; height: 40px; }
+    #inventory .inv-picbtn { width: auto; margin-top: 0; padding: 3px 6px; font-size: 0.64rem; }
+
     .vitru svg { width: 100%; height: 120px; display: block; margin: 6px 0; }
     .body-boxes { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
     .body-box { border: 1px solid #8a6a32; background: #241c12; color: #e6d3a3; font-size: 0.68rem; padding: 4px; cursor: pointer; text-align: left; }
